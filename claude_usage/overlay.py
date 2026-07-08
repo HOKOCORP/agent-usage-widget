@@ -219,6 +219,15 @@ class UsageOverlay(QWidget):
         # Ticker tape: newest-first. The paint loop walks them oldest→newest
         # so the newest item rides in from the right edge like a news ticker.
         self._ticker_items: list[TickerItem] = []
+        # Unified-window state (Task 4): the ordered [(title, UsageStats)]
+        # list last passed to update_stats_multi(), and the ProviderSection
+        # list it projected to (empty-row sections already filtered out).
+        # ``_last_stats`` above stays the PRIMARY provider's snapshot only
+        # -- every flat scalar below is populated from it, unchanged from
+        # the single-provider era, so the 5 non-terminal skins + the popup
+        # keep working without modification.
+        self._providers: list = []
+        self._sections: list = []
         self._news_items: list[NewsItem] = []
         self._ticker_offset: float = 0.0
         self._news_offset: float = 0.0   # separate scroll offset for news strip
@@ -296,14 +305,29 @@ class UsageOverlay(QWidget):
     # ------------------------------------------------------------------ API
 
     def set_provider_id(self, provider_id: str) -> None:
-        """Record which provider ("claude", "codex", ...) this overlay
-        instance renders. Purely informational for now -- the controller
-        uses it to key ``self.overlays``; the paint path keys off the
-        provider-sourced labels in ``update_stats`` instead."""
+        """Record the PRIMARY provider ("claude", "codex", ...) this
+        (single, unified) overlay is anchored to. Purely informational --
+        the paint path keys off the provider-sourced labels/sections built
+        in ``update_stats_multi`` instead."""
         self._provider_id = provider_id
 
-    def update_stats(self, stats: UsageStats) -> None:
-        """Apply the latest :class:`UsageStats` and trigger a repaint."""
+    def update_stats_multi(self, providers: list) -> None:
+        """Apply the latest snapshot for every enabled provider.
+
+        ``providers`` is an ordered ``[(title, UsageStats), ...]`` list —
+        one entry per enabled provider, ``providers[0]`` is the PRIMARY
+        provider. This is the single entry point the unified window feeds:
+        it builds the multi-provider ``sections`` (dropping any section
+        whose rows end up empty, so an errored/quota-exhausted provider
+        never paints a bare header) AND populates every flat scalar field
+        below from the primary provider alone, exactly like the old
+        single-provider ``update_stats`` did — so the popup and the five
+        non-terminal skins (which only ever read the flat fields) keep
+        working unmodified.
+        """
+        self._providers = list(providers)
+        stats = providers[0][1] if providers else UsageStats()
+
         self._last_stats = stats
         # Provider-sourced label overrides. Empty ⇒ keep whatever was set
         # before (or the class-level "" default, which the default-bars
@@ -319,13 +343,13 @@ class UsageOverlay(QWidget):
         self._session_reset = int(stats.session_reset)
         self._weekly_reset = int(stats.weekly_reset)
         # Scoped weekly cap. If its presence changed since the last update,
-        # the OSD needs one extra bar's worth of height — re-apply the size.
+        # the (non-dynamic-height) skins/default paint need one extra bar's
+        # worth of height — re-apply the size.
         had_scoped = bool(self._scoped_label)
         self._scoped_pct = max(0.0, min(1.0, float(getattr(stats, "scoped_utilization", 0.0))))
         self._scoped_reset = int(getattr(stats, "scoped_reset", 0) or 0)
         self._scoped_label = str(getattr(stats, "scoped_label", "") or "")
-        if bool(self._scoped_label) != had_scoped:
-            self._apply_size()
+        scoped_changed = bool(self._scoped_label) != had_scoped
         live = getattr(stats, "live_activity", None)
         if live is not None:
             self._is_live = bool(getattr(live, "is_live", False))
@@ -340,6 +364,15 @@ class UsageOverlay(QWidget):
             self._news_items = new_news
             self._latest_headline = new_news[0].title
             self._latest_news_url = new_news[0].url
+
+        # Project the ordered provider list onto display sections, dropping
+        # any section whose rows list is empty (an errored/empty provider
+        # would otherwise paint a bare "┌─ TITLE" header with nothing under
+        # it — see build_sections' visibility rules).
+        from claude_usage.skins._adapter import build_sections
+        secs = build_sections(self._providers)
+        self._sections = [sec for sec in secs if sec.rows]
+
         # Animate whenever we have items and a view that actually draws the
         # ticker — default bars mode, or a skin that opts in via its
         # module-level WANTS_TICKER flag.
@@ -366,7 +399,40 @@ class UsageOverlay(QWidget):
         else:
             self._ticker_timer.stop()
             self._ticker_offset = 0.0
+
+        # Resize: a skin that exposes a dynamic osd_height() (currently only
+        # `terminal`) is sized to fit however many sections/rows are
+        # actually present; other skins/the default paint keep the legacy
+        # fixed-metrics resize, which only needs to run when the scoped-cap
+        # row's presence flips.
+        if self._skin is not None and hasattr(self._skin, "osd_height") and not self._minimized:
+            try:
+                data = _skin_data_from_stats(stats, ticker_offset=self._ticker_offset)
+                data.sections = self._sections
+                width = int(self._skin.METRICS["osd_width"] * self._scale)
+                height = int(self._skin.osd_height(data, self._scale))
+                if self.isVisible():
+                    tr = self.frameGeometry().topRight()
+                    self.resize(width, height)
+                    self.move(tr.x() - width, tr.y())
+                else:
+                    self.resize(width, height)
+            except Exception:
+                self._apply_size()
+        elif scoped_changed:
+            self._apply_size()
+
         self.update()  # schedule a paintEvent
+
+    def update_stats(self, stats: UsageStats) -> None:
+        """Apply a single provider's :class:`UsageStats` and trigger a
+        repaint. Thin wrapper around :meth:`update_stats_multi` for callers
+        that only ever have one provider's snapshot (older tests, or a
+        future single-provider mode)."""
+        title = (
+            getattr(stats, "model_label", "") or getattr(stats, "provider_title", "") or "CLAUDE"
+        )
+        self.update_stats_multi([(title, stats)])
 
     def set_view_mode(self, mode: str) -> None:
         """Switch between bar and gauge rendering; resizes the OSD to match."""
@@ -687,17 +753,27 @@ class UsageOverlay(QWidget):
             data = _skin_data_from_stats(
                 self._last_stats, ticker_offset=self._ticker_offset,
             )
+            # Attach the (already empty-row-filtered) provider sections built
+            # in update_stats_multi(). Skins that don't look at `.sections`
+            # (the 5 non-terminal ones, for now) simply ignore the field.
+            data.sections = self._sections
             try:
                 s = self._scale
-                # Paint into the SAME rect height the window was sized to in
-                # _apply_size — the taller osd_height_scoped when a scoped cap
-                # is present — or the skin's panel/ticker only cover the base
-                # height and the third row spills outside the panel.
-                skin_base = self._skin.METRICS["osd_height"]
-                if self._scoped_label:
-                    skin_base = self._skin.METRICS.get(
-                        "osd_height_scoped", skin_base + SCOPED_ROW_HEIGHT)
-                skin_h = int(skin_base * s)
+                # Paint into the SAME rect height the window was sized to —
+                # a skin with a dynamic osd_height() (currently only
+                # `terminal`) was already resized to fit N sections in
+                # update_stats_multi; other skins keep the fixed METRICS
+                # height (+ the scoped-cap bump) the window was sized to in
+                # _apply_size, or the skin's panel/ticker only cover the base
+                # height and the extra row(s) spill outside the panel.
+                if hasattr(self._skin, "osd_height"):
+                    skin_h = int(self._skin.osd_height(data, s))
+                else:
+                    skin_base = self._skin.METRICS["osd_height"]
+                    if self._scoped_label:
+                        skin_base = self._skin.METRICS.get(
+                            "osd_height_scoped", skin_base + SCOPED_ROW_HEIGHT)
+                    skin_h = int(skin_base * s)
                 self._skin.paint_osd(p, QRectF(0, 0, w, skin_h), data, self._scale)
                 # Draw news inside the skin's frame: above the skin's own ticker.
                 if getattr(self._skin, "WANTS_TICKER", False):

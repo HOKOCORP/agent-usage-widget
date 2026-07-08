@@ -48,6 +48,10 @@ class SkinData:
     # their ticker (terminal, strip, ...) modulo this against the total
     # strip width; static skins ignore it.
     ticker_offset: float = 0.0
+    # Unified-window (Task 4): ordered per-provider sections, each with only
+    # the rows that should currently show. Empty ⇒ the skin paints the
+    # single-CLAUDE flat-field layout (see ``skins/terminal.py``'s fallback).
+    sections: list = field(default_factory=list)
 
 
 @dataclass

@@ -57,13 +57,6 @@ SPARKLINE_HEIGHT = 32
 # Helpers
 # ---------------------------------------------------------------------------
 
-def route_stats(overlays, by_provider):
-    """Pair each provider's overlay with its UsageStats (skip providers with
-    no overlay). Returns a list of (overlay, stats)."""
-    return [(overlays[pid], stats)
-            for pid, stats in by_provider.items() if pid in overlays]
-
-
 def _format_tokens(n: int) -> str:
     """Format a token count compactly: ``1234567 -> '1.2M'``, ``5400 -> '5.4K'``."""
     if n >= 1_000_000:
@@ -1033,28 +1026,20 @@ class ClaudeUsageApp(QObject):
         # to the active direction module. `_show_popup` picks whichever
         # matches the current theme.
         #
-        # One UsageOverlay per configured provider, stacked top-to-bottom:
-        # each block anchors at the same x as the first (its own configured
-        # osd_position), with y offset below the previous block's bottom
-        # edge. `self.overlay` stays an alias to the FIRST (primary)
-        # provider's overlay -- every singular-reference site below this
-        # point (context menu, theme/position/opacity controls, minimize,
-        # drag/scale persistence, popup click wiring) still targets only
-        # the primary overlay. That is Phase 1 scope per task-8-brief.md;
-        # secondary overlays only receive routed stats (see _apply_stats).
+        # ONE overlay window renders every enabled provider as a stacked,
+        # labeled section (the unified-window design — see
+        # docs/specs/2026-07-09-unified-provider-window-design.md). The
+        # per-provider-overlay approach (one UsageOverlay per provider,
+        # routed independently) is retired; `_apply_stats` now feeds all
+        # providers' UsageStats to this single overlay in one call via
+        # `update_stats_multi`. `self._primary_provider_id` still picks
+        # which provider's snapshot drives the popup/notifier/webhooks/
+        # `self.stats` (api_server) — those remain primary-only for now.
         providers = enabled_providers(self.config)
-        self.overlays: dict[str, UsageOverlay] = {}
-        y = None  # let first overlay use configured osd position
-        for pid in providers:
-            ov = UsageOverlay(self.config)
-            ov.set_provider_id(pid)
-            if y is not None:
-                ov.move(ov.x(), y)
-            ov.show()
-            self.overlays[pid] = ov
-            y = ov.y() + ov.height() + 8  # stack the next block beneath
         self._primary_provider_id = providers[0] if providers else "claude"
-        self.overlay = self.overlays[self._primary_provider_id]
+        self.overlay = UsageOverlay(self.config)
+        self.overlay.set_provider_id(self._primary_provider_id)
+        self.overlay.show()
         self.popup = UsagePopup(config)
         self.skin_popup = SkinPopupWidget(config)
 
@@ -1633,8 +1618,17 @@ class ClaudeUsageApp(QObject):
         if next_ms != self._timer.interval():
             self._timer.setInterval(next_ms)
 
-        for overlay, ov_stats in route_stats(self.overlays, by_provider):
-            overlay.update_stats(ov_stats)
+        # Ordered [(title, UsageStats), ...] for every enabled provider,
+        # preserving by_provider's insertion order (collect_providers()
+        # populates it in enabled_providers() / config order). Title prefers
+        # the provider's own model_label (e.g. Codex's "GPT-5.5") over its
+        # generic provider_title (e.g. "CLAUDE"), matching build_sections'
+        # naming rule.
+        providers_ordered = [
+            (s.model_label or s.provider_title or pid.upper(), s)
+            for pid, s in by_provider.items()
+        ]
+        self.overlay.update_stats_multi(providers_ordered)
         self.popup.update_stats(stats)
         self.skin_popup.update_stats(stats)
         self.notifier.check_stats(stats)
