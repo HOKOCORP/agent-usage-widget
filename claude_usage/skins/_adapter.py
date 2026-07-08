@@ -50,6 +50,19 @@ class SkinData:
     ticker_offset: float = 0.0
 
 
+@dataclass
+class Row:
+    label: str
+    fraction: float
+    reset_ts: int = 0
+
+
+@dataclass
+class ProviderSection:
+    title: str
+    rows: list  # list[Row]
+
+
 def _quartile_thresholds(items: Sequence) -> tuple[float, float, float]:
     """Re-implement the overlay.py quartile bucketing here to avoid an
     import cycle (skins package is loaded by overlay.py itself).
@@ -92,6 +105,26 @@ def _format_weekly_reset_label(ts: int) -> str:
         return ""
     from datetime import datetime
     return datetime.fromtimestamp(ts).strftime("%a %I:%M %p").lstrip("0")
+
+
+def build_sections(providers) -> list:
+    """Project (title, UsageStats) pairs onto ordered display sections with
+    only the rows that should currently show. See the plan's visibility rules."""
+    out = []
+    for title, s in providers:
+        rows = []
+        if getattr(s, "session_reset", 0) > 0 or float(getattr(s, "session_utilization", 0.0)) > 0:
+            rows.append(Row(getattr(s, "session_label", "") or "session",
+                            max(0.0, min(1.0, float(s.session_utilization))), int(s.session_reset)))
+        if getattr(s, "weekly_reset", 0) > 0 or float(getattr(s, "weekly_utilization", 0.0)) > 0:
+            rows.append(Row(getattr(s, "weekly_label", "") or "weekly",
+                            max(0.0, min(1.0, float(s.weekly_utilization))), int(s.weekly_reset)))
+        scoped_label = str(getattr(s, "scoped_label", "") or "")
+        scoped_util = float(getattr(s, "scoped_utilization", 0.0))
+        if scoped_label and scoped_util < 1.0:
+            rows.append(Row(scoped_label, max(0.0, min(1.0, scoped_util)), int(getattr(s, "scoped_reset", 0))))
+        out.append(ProviderSection(title, rows))
+    return out
 
 
 def build_popup_data(stats, now: float | None = None):
