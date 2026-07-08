@@ -1399,5 +1399,9 @@ def test_usagestats_has_label_fields_defaulting_empty():
     assert s.session_label == "" and s.weekly_label == "" and s.provider_title == ""
 
 
+def test_usagestats_model_label_defaults_empty():
+    assert UsageStats().model_label == ""
+
+
 if __name__ == "__main__":
     unittest.main()

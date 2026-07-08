@@ -75,6 +75,8 @@ class UsageStats:
     weekly_label: str = ""
     # OSD block title ("CLAUDE"/"CODEX"). Empty ⇒ Claude default.
     provider_title: str = ""
+    # Provider's active-model display name (Codex sets e.g. "GPT-5.5"; Claude leaves "").
+    model_label: str = ""
     overage_status: str = ""  # "rejected" or "allowed"
     fallback_status: str = ""  # "available" or ""
     rate_limit_error: str = ""  # error message if API call fails

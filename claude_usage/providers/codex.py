@@ -18,6 +18,21 @@ from claude_usage.collector import UsageStats
 from claude_usage.providers.base import window_label
 
 
+def codex_model_display_name(codex_dir: str, slug: str) -> str:
+    """Human display name for a Codex model slug, from models_cache.json.
+    Falls back to the slug on any miss (unknown slug, missing/corrupt cache)."""
+    path = os.path.join(os.path.expanduser(codex_dir), "models_cache.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            cache = json.load(f)
+        for m in cache.get("models", []):
+            if m.get("slug") == slug:
+                return str(m.get("display_name") or slug)
+    except (OSError, json.JSONDecodeError, AttributeError):
+        pass
+    return slug
+
+
 def _rollout_paths(codex_dir: str) -> list[str]:
     pat = os.path.join(codex_dir, "sessions", "*", "*", "*", "rollout-*.jsonl")
     return glob.glob(pat)
@@ -139,4 +154,7 @@ class CodexProvider:
         stats.today_model_tokens = toks["today_by_model"]
 
         _apply_rate_limits(stats, _latest_rate_limits(codex_dir))
+        model_slug = max(toks["today_by_model"], key=toks["today_by_model"].get) \
+            if toks["today_by_model"] else default_model
+        stats.model_label = codex_model_display_name(codex_dir, model_slug)
         return stats

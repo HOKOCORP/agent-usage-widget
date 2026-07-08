@@ -157,3 +157,22 @@ def test_collect_missing_dir_is_safe():
     stats = codex.CodexProvider().collect(dict(DEFAULT_CONFIG, codex_dir="/no/such/dir"))
     assert stats.today_tokens == 0
     assert stats.rate_limit_error  # non-empty: no data, not a crash
+
+
+def test_model_display_name_from_cache(tmp_path):
+    cache = {"models": [{"slug": "gpt-5.5", "display_name": "GPT-5.5"},
+                        {"slug": "gpt-5-codex", "display_name": "GPT-5 Codex"}]}
+    (tmp_path / "models_cache.json").write_text(json.dumps(cache))
+    assert codex.codex_model_display_name(str(tmp_path), "gpt-5.5") == "GPT-5.5"
+    assert codex.codex_model_display_name(str(tmp_path), "gpt-5-codex") == "GPT-5 Codex"
+
+
+def test_model_display_name_unknown_slug_returns_slug(tmp_path):
+    (tmp_path / "models_cache.json").write_text('{"models": []}')
+    assert codex.codex_model_display_name(str(tmp_path), "gpt-x") == "gpt-x"
+
+
+def test_model_display_name_missing_or_bad_cache_returns_slug(tmp_path):
+    assert codex.codex_model_display_name(str(tmp_path), "gpt-5.5") == "gpt-5.5"  # no file
+    (tmp_path / "models_cache.json").write_text("{ not json")
+    assert codex.codex_model_display_name(str(tmp_path), "gpt-5.5") == "gpt-5.5"
