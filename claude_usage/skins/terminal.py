@@ -195,7 +195,7 @@ def _paint_sections(p, x, y, w, s, m, t, data, sections, body_f, title_f, fm, li
 
         y_row = y + line_h + row_gap
         for row in section.rows:
-            draw_text(p, x, y_row + fm.ascent(), row.label,
+            draw_text(p, x, y_row + fm.ascent(), row.label.lower(),
                       hex_to_qcolor(t["text_secondary"]), body_f)
             right = _format_row_reset(row.reset_ts, row.fraction, now)
             rw = fm.horizontalAdvance(right)
@@ -284,7 +284,7 @@ def osd_height(data, scale: float = 1.0) -> int:
             getattr(data, "scoped_pct", None) is not None
             and getattr(data, "scoped_label", "")
         )
-        return m["osd_height_scoped"] if has_scoped else m["osd_height"]
+        return int((m["osd_height_scoped"] if has_scoped else m["osd_height"]) * s)
 
     pad = m["osd_padding"] * s
     row_gap = m["osd_row_gap"] * s

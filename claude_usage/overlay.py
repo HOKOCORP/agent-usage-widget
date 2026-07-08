@@ -297,10 +297,10 @@ class UsageOverlay(QWidget):
         # NB: there is NO separate news-refresh timer. The collector
         # already fetches news_items (with 1h on-disk cache) on every
         # stats-refresh tick, and delivers them via the existing
-        # cross-thread stats_ready Signal -> update_stats() path, which
-        # runs on the GUI thread. That is the only writer of
-        # _news_items / _latest_headline / _latest_news_url, so paintEvent
-        # never sees a torn read.
+        # cross-thread update_stats_multi() path, which runs on the GUI
+        # thread (update_stats() is a legacy single-provider delegate onto
+        # it). That is the only writer of _news_items / _latest_headline /
+        # _latest_news_url, so paintEvent never sees a torn read.
 
     # ------------------------------------------------------------------ API
 
