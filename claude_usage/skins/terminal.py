@@ -15,6 +15,8 @@ Nuances that are easy to miss:
 """
 from __future__ import annotations
 
+import time
+
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 
@@ -84,30 +86,29 @@ FONTS = {
 
 # ---- OSD -----------------------------------------------------------
 
-def paint_osd(p: QPainter, rect: QRectF, data, scale: float = 1.0) -> None:
-    """Draws the OSD bars view. `data` is the same UsageStats shape the
-    existing overlay.py consumes."""
-    s = scale
-    m = METRICS
-    t = THEME
-    pad = m["osd_padding"] * s
+def _format_row_reset(reset_ts: int, fraction: float, now: float) -> str:
+    """Reset countdown + percent for one provider-section row.
 
-    # panel
-    p.setPen(Qt.NoPen)
-    p.setBrush(hex_to_qcolor(t["bg"], 0.92))
-    p.drawRoundedRect(rect, m["osd_radius"] * s, m["osd_radius"] * s)
+    ``"{h}h {m}m · {pct}%"`` when an hour or more remains, ``"{m}m · {pct}%"``
+    under an hour, and bare ``"{pct}%"`` when the row has no reset (``<= 0``).
+    """
+    pct = int(fraction * 100)
+    if reset_ts <= 0:
+        return f"{pct}%"
+    left = max(0, int(reset_ts - now))
+    hrs, rem = divmod(left, 3600)
+    mins = rem // 60
+    if hrs >= 1:
+        return f"{hrs}h {mins}m · {pct}%"
+    return f"{mins}m · {pct}%"
 
-    x = rect.x() + pad
-    y = rect.y() + pad
-    w = rect.width() - pad * 2
 
-    body_f   = mono_font(FONTS["body_pt"] * s, family=FONTS["family"])
-    title_f  = mono_font(FONTS["title_pt"] * s, bold=True, family=FONTS["family"])
-    ticker_f = mono_font(FONTS["ticker_pt"] * s, family=FONTS["family"])
-
-    fm = QFontMetrics(body_f)
-    line_h = fm.height()
-
+def _paint_fallback_sections(p, x, y, w, s, m, t, data, body_f, title_f, fm, line_h) -> float:
+    """Today's fixed CLAUDE-only layout — session/weekly/scoped rows read
+    straight off the flat `data` fields. Used verbatim (byte-for-byte the
+    same draw calls, in the same order) when `data.sections` is empty, so
+    rendering doesn't change until Task 4 starts populating `sections`.
+    Returns the final `y_bar` so the caller can position the ticker below."""
     # titlebar  ┌─ CLAUDE  ⚙ N        ● LIVE 10.5k t/m
     baseline = y + fm.ascent()
     adv = draw_text(p, x, baseline, "┌─ CLAUDE", hex_to_qcolor(t["accent"]), title_f, letter_spacing_px=1.0 * s)
@@ -165,6 +166,89 @@ def paint_osd(p: QPainter, rect: QRectF, data, scale: float = 1.0) -> None:
                        hex_to_qcolor(t["accent"]), hex_to_qcolor(t["very_dim"]),
                        body_f)
 
+    return y_bar
+
+
+def _paint_sections(p, x, y, w, s, m, t, data, sections, body_f, title_f, fm, line_h) -> float:
+    """N stacked `┌─ <title>` sections, each with its own rows. The ⚙ N
+    subagent rozet and ● LIVE indicator only ever appear on the first
+    section's header, matching today's single-CLAUDE titlebar. Returns the
+    final `y_bar` so the caller can position the ticker below."""
+    row_gap = m["osd_row_gap"] * s
+    now = time.time()
+    y_bar = y  # updated once at least one row is drawn anywhere
+    for i, section in enumerate(sections):
+        baseline = y + fm.ascent()
+        header = f"┌─ {section.title}"
+        adv = draw_text(p, x, baseline, header, hex_to_qcolor(t["accent"]), title_f,
+                        letter_spacing_px=1.0 * s)
+        if i == 0:
+            if getattr(data, "subagent_count", 0):
+                draw_text(p, x + adv + 8 * s, baseline, f"⚙ {data.subagent_count}",
+                          hex_to_qcolor(t["text_secondary"]), body_f)
+            live_text = (f"● LIVE {data.live_tok_per_min:.1f}k t/m"
+                         if getattr(data, "is_live", False) else "")
+            if live_text:
+                lw = QFontMetrics(body_f).horizontalAdvance(live_text)
+                draw_text(p, x + w - lw, baseline, live_text,
+                          hex_to_qcolor(t["accent"]), body_f)
+
+        y_row = y + line_h + row_gap
+        for row in section.rows:
+            draw_text(p, x, y_row + fm.ascent(), row.label,
+                      hex_to_qcolor(t["text_secondary"]), body_f)
+            right = _format_row_reset(row.reset_ts, row.fraction, now)
+            rw = fm.horizontalAdvance(right)
+            draw_text(p, x + w - rw, y_row + fm.ascent(), right,
+                      hex_to_qcolor(t["text_secondary"]), body_f)
+            y_bar = y_row + line_h + 2 * s
+            draw_ascii_bar(p, x, y_bar + fm.ascent(), row.fraction,
+                           m["osd_bar_cols"],
+                           hex_to_qcolor(t["accent"]), hex_to_qcolor(t["very_dim"]),
+                           body_f)
+            y_row = y_bar + line_h + row_gap
+
+        y = y_row  # next section's header sits where its next row would
+
+    return y_bar
+
+
+def paint_osd(p: QPainter, rect: QRectF, data, scale: float = 1.0) -> None:
+    """Draws the OSD bars view. `data` is the same UsageStats shape the
+    existing overlay.py consumes, optionally carrying a `.sections` list
+    of `ProviderSection` (the unified multi-provider window, Task 4). When
+    `sections` is absent or empty this renders exactly like before — one
+    implicit CLAUDE section built from the flat session/weekly/scoped
+    fields."""
+    s = scale
+    m = METRICS
+    t = THEME
+    pad = m["osd_padding"] * s
+
+    # panel
+    p.setPen(Qt.NoPen)
+    p.setBrush(hex_to_qcolor(t["bg"], 0.92))
+    p.drawRoundedRect(rect, m["osd_radius"] * s, m["osd_radius"] * s)
+
+    x = rect.x() + pad
+    y = rect.y() + pad
+    w = rect.width() - pad * 2
+
+    body_f   = mono_font(FONTS["body_pt"] * s, family=FONTS["family"])
+    title_f  = mono_font(FONTS["title_pt"] * s, bold=True, family=FONTS["family"])
+    ticker_f = mono_font(FONTS["ticker_pt"] * s, family=FONTS["family"])
+
+    fm = QFontMetrics(body_f)
+    line_h = fm.height()
+
+    sections = getattr(data, "sections", None) or None
+    if sections:
+        y_bar = _paint_sections(p, x, y, w, s, m, t, data, sections,
+                                body_f, title_f, fm, line_h)
+    else:
+        y_bar = _paint_fallback_sections(p, x, y, w, s, m, t, data,
+                                         body_f, title_f, fm, line_h)
+
     # ticker strip — dashed separator + colour-quartile cost tags
     y_tick = y_bar + line_h + 6 * s
     # dashed top rule
@@ -183,6 +267,49 @@ def paint_osd(p: QPainter, rect: QRectF, data, scale: float = 1.0) -> None:
         data.ticker_items, data.ticker_offset,
         ticker_colors, ticker_f, sep_gap_px=10 * s,
     )
+
+
+def osd_height(data, scale: float = 1.0) -> int:
+    """Total OSD panel height for `data.sections` (or the flat fallback),
+    computed with the exact same metric deltas `paint_osd` advances the
+    drawing cursor by — so the overlay can size its window to fit N stacked
+    provider sections instead of the fixed single-CLAUDE footprint."""
+    s = scale
+    m = METRICS
+
+    sections = getattr(data, "sections", None) or None
+    if not sections:
+        # Unchanged today: the fallback layout is fixed, already-measured.
+        has_scoped = (
+            getattr(data, "scoped_pct", None) is not None
+            and getattr(data, "scoped_label", "")
+        )
+        return m["osd_height_scoped"] if has_scoped else m["osd_height"]
+
+    pad = m["osd_padding"] * s
+    row_gap = m["osd_row_gap"] * s
+    body_f = mono_font(FONTS["body_pt"] * s, family=FONTS["family"])
+    ticker_f = mono_font(FONTS["ticker_pt"] * s, family=FONTS["family"])
+    fm = QFontMetrics(body_f)
+    line_h = fm.height()
+
+    y = pad
+    y_bar = y
+    for section in sections:
+        y_row = y + line_h + row_gap
+        for _row in section.rows:
+            y_bar = y_row + line_h + 2 * s
+            y_row = y_bar + line_h + row_gap
+        y = y_row
+
+    # ticker strip geometry (dashed rule + one marquee line), mirroring the
+    # `y_tick` / `y_tick_base` computation in `paint_osd`.
+    y_tick = y_bar + line_h + 6 * s
+    fm_tick = QFontMetrics(ticker_f)
+    y_tick_base = y_tick + 4 * s + fm_tick.ascent()
+    content_bottom = y_tick_base + fm_tick.descent()
+
+    return int(content_bottom + pad)
 
 
 # ---- POPUP ---------------------------------------------------------
